@@ -10,6 +10,7 @@ dirty tracking, save/export output and the close prompts, without a display.
 import importlib.util
 import json
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -692,3 +693,84 @@ def test_close_page_with_no_tabs_and_hidden_toolbar_closes_window(win):
     win.toolbar.visible = False
     win.close_page(None)
     assert removed == [win] and win.closed == 1
+
+
+class _UserContent:
+    def register_script_message_handler(self, name):
+        pass
+
+    def connect(self, *args):
+        pass
+
+
+class _WebViewStub:
+    def __init__(self):
+        self.file = None
+        self.html = None
+
+    def get_settings(self):
+        return None
+
+    def get_user_content_manager(self):
+        return _UserContent()
+
+    def connect(self, *args):
+        pass
+
+    def set_cursor(self, cursor):
+        pass
+
+    def load_html(self, html):
+        self.html = html
+
+
+class _LoadedFile(FakeFile):
+    def __init__(self, path, data):
+        super().__init__(path)
+        self.data = data
+
+    def load_contents(self, cancellable):
+        return True, self.data
+
+
+@pytest.fixture
+def temp_dir(monkeypatch, tmp_path):
+    """Point tempfile at an empty directory so leaked copies are visible."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    return scratch
+
+
+@pytest.fixture
+def new_view(win, mod, monkeypatch):
+    monkeypatch.setattr(mod.WebKit, "WebView", _WebViewStub, raising=False)
+    win._settings = None
+    return win.new_webview
+
+
+def test_pandoc_failure_removes_temp_copy(new_view, mod, monkeypatch, temp_dir):
+    def boom(*args, **kwargs):
+        raise RuntimeError("pandoc exploded")
+
+    monkeypatch.setattr(sys.modules["pypandoc"], "convert_file", boom, raising=False)
+    webview = new_view(_LoadedFile("/docs/report.docx", b"PK\x03\x04"))
+    assert list(temp_dir.iterdir()) == []
+    assert "Error loading file: pandoc exploded" in webview.html
+
+
+def test_pandoc_success_removes_temp_copy(new_view, mod, monkeypatch, temp_dir):
+    monkeypatch.setattr(
+        sys.modules["pypandoc"],
+        "convert_file",
+        lambda path, fmt, **kwargs: "<p>converted</p>",
+        raising=False,
+    )
+    webview = new_view(_LoadedFile("/docs/report.docx", b"PK\x03\x04"))
+    assert list(temp_dir.iterdir()) == []
+    assert webview.html == "<p>converted</p>"
+
+
+def test_undecodable_html_leaves_no_temp_copy(new_view, temp_dir):
+    new_view(_LoadedFile("/docs/page.html", b"\xff\xfe<p>x</p>"))
+    assert list(temp_dir.iterdir()) == []
