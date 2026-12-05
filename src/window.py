@@ -318,34 +318,32 @@ class LettersWindow(SuiteWindow):
         if file:
             webview.file = file
             if not file.get_path().endswith(('.txt', '.html')):
+                tmp_path = None
                 try:
                     content = file.load_contents(None)[1]
                     with tempfile.NamedTemporaryFile("wb", suffix=file.get_basename(), delete=False) as f:
-                        f.write(content)
                         tmp_path = f.name
+                        f.write(content)
                     self.set_busy_cursor(webview, True)
                     content = pypandoc.convert_file(tmp_path, 'html', extra_args=['--embed-resources', '--sandbox'])
                     self.set_busy_cursor(webview, False)
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
                 except Exception as e:
                     self.set_busy_cursor(webview, False)
                     print(e)
                     self.show_error(_("Error Loading File"), str(e))
                     content = f"<p>Error loading file: {e}</p>"
+                finally:
+                    # Remove the converted-from copy on success and on every failure path.
+                    if tmp_path:
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
             else:
+                # Text and HTML are read straight from the file; no temp copy is needed.
                 try:
                     content = file.load_contents(None)[1]
-                    with tempfile.NamedTemporaryFile("wb", suffix=file.get_basename(), delete=False) as f:
-                        f.write(content)
-                        tmp_path = f.name
                     content = content.decode()
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
                 except Exception as e:
                     print(e)
         else:
