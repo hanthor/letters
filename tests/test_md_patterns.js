@@ -409,6 +409,27 @@ console.log(`✓ ${srcInline.length} inline patterns identical to src/editor.js`
 assert.ok(editorSrc.includes('text.match(/^(#{1,6})\\s+(.+)/)'));
 console.log('✓ heading pattern identical to src/editor.js');
 
+// Block-level patterns and the block tag list are copies too.
+for (const snippet of [
+  "/^>\\s+(.+)/.test(text)",
+  "text.replace(/^>\\s+/, '')",
+  "/^[-*]\\s+(.+)/.test(text)",
+  "text.replace(/^[-*]\\s+/, '')",
+  "/^\\d+\\.\\s+(.+)/.test(text)",
+  "text.replace(/^\\d+\\.\\s+/, '')",
+]) {
+  assert.ok(editorSrc.includes(snippet), `editor.js no longer contains ${snippet}`);
+}
+console.log('✓ blockquote and list patterns identical to src/editor.js');
+
+const srcBlockTags = editorSrc.match(/const blockTags = \[([^\]]+)\]/);
+assert.ok(srcBlockTags, 'blockTags list not found in src/editor.js');
+assert.deepEqual(
+  srcBlockTags[1].split(',').map(t => t.trim().replace(/'/g, '')),
+  blockTagNames
+);
+console.log('✓ block tag list identical to src/editor.js');
+
 // ============================== SUMMARY ==============================
 
 console.log(`\n✓ All ${assert.strict ? 'assertions' : 'tests'} passed!`);
