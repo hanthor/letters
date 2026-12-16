@@ -774,3 +774,254 @@ def test_pandoc_success_removes_temp_copy(new_view, mod, monkeypatch, temp_dir):
 def test_undecodable_html_leaves_no_temp_copy(new_view, temp_dir):
     new_view(_LoadedFile("/docs/page.html", b"\xff\xfe<p>x</p>"))
     assert list(temp_dir.iterdir()) == []
+
+
+# ---- opening and creating documents ----
+
+
+def _open_stubs(win):
+    """Give the window a tabview that can append and a recording new_webview."""
+    created = []
+
+    def append(view):
+        page = FakePage(child=view)
+        win.tabview.pages.append(page)
+        win.tabview.selected = win.tabview.selected or page
+        return page
+
+    def new_webview(file=None):
+        view = FakeWebview(file=file)
+        created.append(view)
+        return view
+
+    win.tabview.append = append
+    win.new_webview = new_webview
+    win.toolbar.visible = False
+    return created
+
+
+def test_new_file_adds_a_fresh_untitled_tab_and_shows_the_editor(win):
+    created = _open_stubs(win)
+    win.new_file()
+    page = win.tabview.pages[0]
+    assert page.get_title() == "Untitled Document"
+    assert page.child is created[0]
+    # a blank page must not prompt to save when closed unchanged
+    assert created[0].fresh is True
+    assert page.closing_after_save is False
+    assert win.titles == ["Untitled Document - Letters"]
+    assert win.toolbar.visible is True
+    assert win.stack.visible is win.tabview
+    assert win.tbview.style == "raised"
+
+
+def test_open_files_opens_one_clean_tab_per_file(win):
+    created = _open_stubs(win)
+    files = [FakeFile("/home/u/a.odt"), FakeFile("/home/u/b.md")]
+    win.open_files(files)
+    assert [p.get_title() for p in win.tabview.pages] == ["a.odt", "b.md"]
+    assert [v.file for v in created] == files
+    assert all(v.fresh is False for v in created)
+    assert all(p.get_needs_attention() is False for p in win.tabview.pages)
+    assert win.toolbar.visible is True
+    assert win.stack.visible is win.tabview
+    assert win.tbview.style == "raised"
+    assert win.titles == ["a.odt - Letters"]
+
+
+class FakeFileDialog:
+    last = None
+
+    def __init__(self):
+        self.result = None
+        self.callback = None
+        self.parent = None
+        FakeFileDialog.last = self
+
+    def open(self, parent, cancellable, callback, data):
+        self.parent = parent
+        self.callback = callback
+
+    def open_finish(self, result):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def open_win(win, mod, monkeypatch):
+    monkeypatch.setattr(mod.Gtk, "FileDialog", FakeFileDialog, raising=False)
+    FakeAlertDialog.instances = []
+    win.created = _open_stubs(win)
+    win.open(None)
+    return win
+
+
+def test_open_shows_a_file_dialog_parented_to_the_window(open_win):
+    assert FakeFileDialog.last.parent is open_win
+    assert open_win.tabview.pages == []
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.odt", "a.txt", "a.md", "a.html"])
+def test_open_callback_opens_supported_formats(open_win, name):
+    dialog = FakeFileDialog.last
+    dialog.result = FakeFile("/home/u/" + name)
+    dialog.callback(dialog, "result")
+    assert [p.get_title() for p in open_win.tabview.pages] == [name]
+    assert open_win.created[0].fresh is False
+    assert open_win.errors == []
+    assert open_win.toolbar.visible is True
+    assert open_win.stack.visible is open_win.tabview
+
+
+@pytest.mark.parametrize("name", ["a.pdf", "a.rtf", "README"])
+def test_open_callback_rejects_unsupported_formats(open_win, name):
+    dialog = FakeFileDialog.last
+    dialog.result = FakeFile("/home/u/" + name)
+    dialog.callback(dialog, "result")
+    assert open_win.tabview.pages == []
+    assert open_win.created == []
+    alert = FakeAlertDialog.instances[0]
+    assert alert.heading == "Unsupported File Format"
+    assert alert.responses == ["ok"]
+
+
+def test_open_callback_reports_a_failed_dialog_or_conversion(open_win, capsys):
+    dialog = FakeFileDialog.last
+    dialog.result = RuntimeError("dismissed")
+    dialog.callback(dialog, "result")
+    assert open_win.errors == [("Error Opening File", "dismissed")]
+    assert open_win.tabview.pages == []
+
+
+# ---- load_changed ----
+
+
+class _Settings:
+    def __init__(self, font="", margin=16.0):
+        self.font, self.margin = font, margin
+
+    def get_string(self, key):
+        assert key == "font"
+        return self.font
+
+    def get_double(self, key):
+        assert key == "editor-margin"
+        return self.margin
+
+
+@pytest.fixture
+def loader(win, mod, monkeypatch):
+    sheets = []
+    win.js = []
+    win.run_js = lambda view, code: win.js.append(code)
+    win._settings = _Settings(font="Cantarell")
+    monkeypatch.setattr(
+        mod.WebKit,
+        "UserStyleSheet",
+        lambda *args: sheets.append(args[0]) or args[0],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        mod.Gtk,
+        "Settings",
+        types.SimpleNamespace(
+            get_default=lambda: _Recorder(
+                get_property=lambda name: "Adwaita Sans 11"
+            )
+        ),
+        raising=False,
+    )
+    page, view = _page(win)
+    view.get_user_content_manager = lambda: _Recorder(add_style_sheet=lambda s: None)
+    win.sheets = sheets
+    win.view, win.page = view, page
+    return win
+
+
+def test_load_changed_ignores_every_event_but_finished(loader):
+    for event in (0, 1, 2):
+        loader.load_changed(loader.view, event)
+    assert loader.js == [] and loader.sheets == []
+
+
+def test_load_changed_injects_editor_script_and_clears_dirty_flag(loader):
+    loader.page.dirty = True
+    loader.load_changed(loader.view, 3)
+    editor = (SRC / "editor.js").read_text()
+    assert loader.js[0] == "document.body.contentEditable = true;"
+    assert loader.js[1] == editor
+    assert loader.js[2] == 'loadCSS("styles.css")'
+    assert "firstElem.focus()" in loader.js[3]
+    assert len(loader.js) == 4
+    assert loader.page.dirty is False
+
+
+def test_load_changed_styles_page_with_settings_font_and_margin(loader):
+    loader._settings = _Settings(font="Cantarell", margin=24.9)
+    loader.load_changed(loader.view, 3)
+    (sheet,) = loader.sheets
+    assert 'font-family: "Cantarell"' in sheet
+    assert "margin-left:24%" in sheet and "margin-right:24%" in sheet
+
+
+def test_load_changed_falls_back_to_gtk_font_without_size(loader):
+    loader._settings = _Settings(font="")
+    loader.load_changed(loader.view, 3)
+    assert 'font-family: "Adwaita Sans"' in loader.sheets[0]
+
+
+def test_load_changed_without_settings_uses_default_margin(loader):
+    loader._settings = None
+    loader.load_changed(loader.view, 3)
+    sheet = loader.sheets[0]
+    assert 'font-family: "Adwaita Sans"' in sheet
+    assert "margin-left:16%" in sheet
+
+
+# ---- toolbar style dropdown and window size ----
+
+
+@pytest.mark.parametrize(
+    "label,tag",
+    [("Paragraph", "p"), ("Heading 1", "h1"), ("Heading 6", "h6"),
+     ("Code", "pre"), ("Quote", "blockquote")],
+)
+def test_style_dropdown_applies_the_matching_tag(win, label, tag):
+    sent = []
+    win.run_js = lambda view, code: sent.append(code)
+    dropdown = _Recorder(get_model=lambda: [_Recorder(get_string=lambda: label)],
+                         get_selected=lambda: 0)
+    win.on_style_dropdown_changed("view", dropdown)
+    assert sent == [f"applyStyle('{tag}')"]
+
+
+def _sized(win, maximized, settings):
+    win._settings = settings
+    win.is_maximized = lambda: maximized
+    win.get_default_size = lambda: types.SimpleNamespace(width=900, height=700)
+    return win
+
+
+class _IntSettings:
+    def __init__(self):
+        self.saved = {}
+
+    def set_int(self, key, value):
+        self.saved[key] = value
+
+
+def test_window_size_change_is_persisted(win):
+    settings = _IntSettings()
+    _sized(win, False, settings)._on_window_size_changed(win, None)
+    assert settings.saved == {"window-width": 900, "window-height": 700}
+
+
+def test_window_size_change_is_ignored_when_maximized(win):
+    settings = _IntSettings()
+    _sized(win, True, settings)._on_window_size_changed(win, None)
+    assert settings.saved == {}
+
+
+def test_window_size_change_without_settings_is_a_noop(win):
+    _sized(win, False, None)._on_window_size_changed(win, None)
