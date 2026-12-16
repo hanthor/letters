@@ -10,7 +10,7 @@
 > See [gtk-office-suite#82](https://github.com/tuna-os/gtk-office-suite/issues/82)
 > for the migration plan.
 
-![Letters logo](data/icons/hicolor/scalable/apps/org.tunaos.letters.svg)
+![Letters logo](data/icons/hicolor/scalable/apps/net.codelogistics.letters.svg)
 
 [![Please do not theme this app](https://stopthemingmy.app/badge.svg)](https://stopthemingmy.app)
 
